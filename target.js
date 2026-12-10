@@ -133,8 +133,8 @@
     box.classList.remove('hidden');
     var withStock = list.filter(function (i) { return i.stock > 0; });
     var value = list.reduce(function (a, i) { return a + (i.stock >= BIG ? 0 : i.stock * i.rate); }, 0);
-    var kgs = list.filter(function (i) { return ALLOC.isKgs(i.uqc); }).length;
-    box.innerHTML = '<b>' + list.length + ' items</b> · ' + withStock.length + ' with stock · ' + kgs + ' in KGS · ' +
+    var kgs = list.filter(function (i) { return ALLOC.isDecimalUnit(i.uqc); }).length;
+    box.innerHTML = '<b>' + list.length + ' items</b> · ' + withStock.length + ' with stock · ' + kgs + ' in decimal units (KGS/LTR…) · ' +
       (itemImp.map.stock == null ? '<span class="warn">no stock column mapped — stock will not be limited</span>'
         : 'stock value <b>₹ ' + INV.money(value) + '</b>');
   }
@@ -211,6 +211,9 @@
       maxLines: Math.max(1, Number($('oLinesMax').value) || 1),
       kgsStep: Number($('oKgs').value) || 0.1,
       kgsFine: Number($('oFine').value) || 0.001,
+      reserveFrac: Number($('oReserve').value) || 0,
+      mixTaxFree: $('oMixFree').checked,
+      polish: $('oPolish').checked,
       roundOff: !!S.defaults.roundOff,
       seed: Number($('oSeed').value) || 1
     };
@@ -271,10 +274,11 @@
 
   function statusTag(inv) {
     var p = inv.plan, diff = round2(p.target - inv.totals.grand);
-    if (p.status === 'no-stock') return '<span class="tag bad">no stock left</span>';
-    if (p.status === 'no-fit') return '<span class="tag bad">target too small</span>';
+    var why = p.reason ? ' title="' + attr(p.reason) + '"' : '';
+    if (p.status === 'no-stock') return '<span class="tag bad"' + why + '>no stock left</span>';
+    if (p.status === 'no-fit') return '<span class="tag bad"' + why + '>target too small</span>';
     if (Math.abs(diff) < options().tolerance) return '<span class="tag ok">✔ matched</span>';
-    return '<span class="tag short">short by ₹ ' + INV.money(diff) + '</span>';
+    return '<span class="tag short"' + why + '>short by ₹ ' + INV.money(diff) + '</span>';
   }
 
   function renderOut() {
@@ -306,6 +310,7 @@
       (none ? '<span class="tag bad">' + none + ' not possible</span>' : '');
     $('outFoot').innerHTML = '<b>' + INVOICES.length + '</b> invoices · targets <b>₹ ' + INV.money(sumT) +
       '</b> · invoiced <b>₹ ' + INV.money(sumG) + '</b> · difference <b>₹ ' + INV.money(sumT - sumG) + '</b>';
+    renderCapacity(matched, short, none, sumT);
 
     var sb = $('stockBody'); sb.innerHTML = '';
     (RESULT ? RESULT.stock : []).forEach(function (s) {
@@ -316,6 +321,35 @@
         '<td class="num"><b>' + (s.left >= BIG ? '—' : s.left) + '</b></td>';
       sb.appendChild(tr);
     });
+  }
+
+  /* why some invoices could not reach their target, in plain words */
+  function renderCapacity(matched, short, none, sumT) {
+    var box = $('capacity');
+    if (!box) {
+      box = document.createElement('div'); box.id = 'capacity'; box.className = 'capacity';
+      $('outFoot').parentNode.insertBefore(box, $('outFoot').nextSibling);
+    }
+    var sum = RESULT ? RESULT.summary : null;
+    if (!sum) { box.className = 'capacity'; box.textContent = ''; return; }
+    var reasons = {};
+    INVOICES.forEach(function (inv) { if (inv.plan.reason) reasons[inv.plan.reason] = (reasons[inv.plan.reason] || 0) + 1; });
+    var msg = 'Stock on hand is worth <b>₹ ' + INV.money(sum.stockValue) + '</b>' +
+      (sum.stockValue ? ' against targets of <b>₹ ' + INV.money(sum.targetTotal) + '</b>' : '') + '. ' +
+      'Decimal-unit items left: <b>' + sum.decimalItemsLeft + ' of ' + sum.decimalItemsTotal + '</b>' +
+      ' — those are what let an invoice land exactly.';
+    if (!short && !none) {
+      box.className = 'capacity';
+      box.innerHTML = '✔ Every invoice hit its target. ' + msg;
+      return;
+    }
+    var list = Object.keys(reasons).map(function (r) { return reasons[r] + ' × ' + r; }).join('; ');
+    box.className = 'capacity ' + (none ? 'bad' : 'warn');
+    box.innerHTML = (short + none) + ' of ' + INVOICES.length + ' invoices could not reach their target — ' +
+      esc(list) + '.<br>' + msg +
+      (sum.decimalItemsLeft === 0 && sum.decimalItemsTotal > 0
+        ? '<br><b>Tip:</b> add stock to a cheap KGS/LTR item (or raise “Stock held back for adjusting”) and the exact match comes back.'
+        : '');
   }
 
   function pickedOut() {

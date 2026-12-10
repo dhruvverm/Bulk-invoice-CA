@@ -157,3 +157,9 @@ table.rows th:last-child{background:#f8fafc}
 .tag.short{background:#fef3c7;color:#92400e}
 .tag.bad{background:#fee2e2;color:#991b1b}
 #outChips .tag{margin-right:6px}
+
+.rule-checks{margin-top:12px;display:flex;flex-direction:column;gap:8px}
+.rule-checks .chk{color:#374151;font-size:12.5px}
+.capacity{margin-top:12px;font-size:13px;padding:10px 12px;border-radius:9px;background:#f8fafc;border:1px solid var(--line)}
+.capacity.warn{background:#fffbeb;border-color:#fcd34d;color:#92400e}
+.capacity.bad{background:#fef2f2;border-color:#fecaca;color:#991b1b}

@@ -36,12 +36,18 @@ per invoice; the tool picks the items and works out the quantities itself:
 What it guarantees:
 
 - the invoice total lands **at or below the target**, short by less than the tolerance (₹1 default)
-- **stock is respected** — quantities are capped by what is left after the earlier invoices, and a
-  Remaining Qty table shows what each item has left
+- a **nil-rated (0 % GST) item never goes alone** — the invoice always carries a taxable item too
+- **stock is respected and never goes negative** — quantities are capped by what is left after the
+  earlier invoices, and a Remaining Qty table shows what each item has left
+- items are picked **in proportion to the stock still on them**, so nothing runs dry early and long
+  runs (thousands of invoices) keep matching; a slice of the decimal-unit stock is held back purely
+  for the final adjustment
+- when a target genuinely cannot be reached, the invoice says **why** (no stock left / no
+  decimal-unit stock left to fine-tune with / the mix cannot add up)
 - a line keeps **at least the minimum units** (5 by default) when that item has the stock and the
   target can afford it
-- **KGS lines may be decimal** (0.1 steps, with a 0.001 balancing step that lands the exact figure);
-  every other UQC stays whole numbers
+- **decimal units** (KGS, LTR, MTR, GMS…) may carry decimals — 0.1 steps, with a 0.001 adjusting
+  step that lands the exact figure; every other UQC stays whole numbers
 - items per invoice **vary** with the target and the stock — not a fixed count
 - each invoice shows a **Match status**: matched / short by ₹X / not possible
 - unlike a formula-only workbook it **creates the item lines itself**, so brand-new invoices need no

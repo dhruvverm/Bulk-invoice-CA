@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Invoice Generator — Excel to Tally-style PDF</title>
-<link rel="stylesheet" href="app.css?v=2">
+<link rel="stylesheet" href="app.css?v=3">
 </head>
 <body>
 
@@ -164,11 +164,23 @@
         <label>Minimum units per line<input type="number" id="oMin" value="5" min="0"></label>
         <label>Lines per invoice — min<input type="number" id="oLinesMin" value="2" min="1"></label>
         <label>Lines per invoice — max<input type="number" id="oLinesMax" value="6" min="1"></label>
-        <label>KGS quantity step
-          <select id="oKgs"><option value="0.1">0.1 kg</option><option value="0.01">0.01 kg</option><option value="1">1 kg</option></select></label>
-        <label>Balancing step (KGS)
-          <select id="oFine"><option value="0.001">0.001 kg — exact match</option><option value="0.01">0.01 kg</option><option value="0.1">0.1 kg</option></select></label>
+        <label>Decimal-unit step (KGS, LTR&hellip;)
+          <select id="oKgs"><option value="0.1">0.1</option><option value="0.01">0.01</option><option value="1">1</option></select></label>
+        <label>Adjusting step (decimal units)
+          <select id="oFine"><option value="0.001">0.001 — exact match</option><option value="0.01">0.01</option><option value="0.1">0.1</option></select></label>
         <label>Shuffle seed<input type="number" id="oSeed" value="20261210"></label>
+        <label>Stock held back for adjusting
+          <select id="oReserve">
+            <option value="0.03">3 % of each decimal item</option>
+            <option value="0.06">6 % — longer runs</option>
+            <option value="0">none</option>
+          </select></label>
+      </div>
+      <div class="rule-checks">
+        <label class="chk"><input type="checkbox" id="oMixFree" checked>
+          A nil-rated (0 % GST) item never goes alone — the invoice also carries a taxable item</label>
+        <label class="chk"><input type="checkbox" id="oPolish" checked>
+          Fine-tune the last rupee by swapping whole units for a decimal quantity</label>
       </div>
       <details class="notes">
         <summary>How the allocation works</summary>
@@ -179,7 +191,9 @@
           <tr><th>KGS</th><td>KGS quantities may be decimal (up to 3 places); every other UQC is whole numbers.</td></tr>
           <tr><th>Match</th><td>Invoice totals are kept at or below the target; the shortfall stays under the tolerance (&#8377;1 by default).</td></tr>
           <tr><th>Edit a target</th><td>Change the Target in the list and press Generate again — the invoices are rebuilt from the same seed, so untouched ones stay as they were.</td></tr>
-          <tr><th>Stock</th><td>Quantities are capped by the stock left after earlier invoices. Check Match status / Remaining Qty when a target cannot be reached.</td></tr>
+          <tr><th>Tax-free items</th><td>When a nil-rated (0 % GST) item is picked, the invoice always carries at least one taxable item as well.</td></tr>
+          <tr><th>Stock</th><td>Quantities are capped by the stock left after earlier invoices and can never go negative. Items are picked in proportion to the stock still on them, so nothing runs dry early. Check Match status / Remaining Qty when a target cannot be reached.</td></tr>
+          <tr><th>Long runs</th><td>Decimal-unit stock (KGS, LTR&hellip;) is what lets an invoice land exactly, so a slice of it is held back for the final adjustment. Once it is gone, later invoices can only land a rupee or two short — the Match status says so.</td></tr>
           <tr><th>New invoices</th><td>Unlike the formula-only workbook, this creates the item-selection lines itself — no prepared detail template needed.</td></tr>
           <tr><th>Precision</th><td>Non-KGS quantities are whole numbers, so an exact match is not guaranteed when stock or the item selection is limited.</td></tr>
         </table>
@@ -310,9 +324,9 @@
 <script src="vendor/jspdf.umd.min.js"></script>
 <script src="vendor/jszip.min.js"></script>
 <script src="vendor/qrcode.min.js"></script>
-<script src="invoice.js?v=2"></script>
-<script src="allocate.js?v=2"></script>
-<script src="app.js?v=2"></script>
-<script src="target.js?v=2"></script>
+<script src="invoice.js?v=3"></script>
+<script src="allocate.js?v=3"></script>
+<script src="app.js?v=3"></script>
+<script src="target.js?v=3"></script>
 </body>
 </html>

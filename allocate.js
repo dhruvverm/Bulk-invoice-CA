@@ -1,16 +1,19 @@
 /* allocate.js — target-amount invoice engine
-   Given an item master (rate, GST, opening stock) and a target amount per invoice,
-   work out which items and what quantities land the invoice within the tolerance of
-   the target without ever exceeding available stock.
+   Item master (rate, GST, opening stock) + a target amount per invoice ->
+   which items, and how much of each, so the invoice lands on the target
+   without ever exceeding the stock on hand.
 
-   Rules (same as the workbook):
-   - invoice total is kept AT OR BELOW the target; shortfall under the tolerance (default Rs 1)
+   Rules:
+   - the invoice total stays AT OR BELOW the target; the shortfall stays under the tolerance
    - items per invoice vary; not a fixed count
-   - a line keeps at least `minUnits` units when that item has that much stock and the
-     target can afford it
-   - KGS lines may carry decimals (coarse step 0.1, fine step 0.001 for the balancing line);
+   - a line keeps at least `minUnits` units when the item has that much stock and the target
+     can afford it
+   - quantities of weight/volume/length units (KGS, LTR, MTR...) may carry up to 3 decimals;
      every other UQC is whole numbers
-   - stock is consumed across invoices in order; later invoices only see what is left
+   - stock is consumed in order and can never go negative
+   - when a nil-rated (0 % GST) item is used, the invoice also carries a taxable item
+   - decimal-unit stock is what lets an invoice land exactly, so a slice of it is held back
+     from bulk lines and spent only on the final adjustment
 */
 var ALLOC = (function () {
   'use strict';
@@ -18,17 +21,24 @@ var ALLOC = (function () {
   function round2(n) { return Math.round((Number(n) + Number.EPSILON) * 100) / 100; }
   function round3(n) { return Math.round((Number(n) + Number.EPSILON) * 1000) / 1000; }
   function floorTo(v, step) { return Math.floor(v / step + 1e-9) * step; }
-  function isKgs(u) { return /^\s*(KGS|KG|KILOGRAM)/i.test(String(u || '')); }
+
+  /* UQCs that may be invoiced in decimals */
+  var DECIMAL_UQC = /^\s*(KGS|KG|GMS|GM|TON|MTS|QTL|LTR|L|MLT|KLR|KL|MTR|CMS|SQM|SQF|SQY|CBM|CCM|BQL)\b/i;
+  function isDecimalUnit(u) { return DECIMAL_UQC.test(String(u || '').replace(/-.*$/, '')); }
+  var isKgs = isDecimalUnit;   /* kept for older callers */
 
   var DEFAULTS = {
-    basisInclGst: true,   /* target is the invoice total incl. GST; false = taxable value */
+    basisInclGst: true,   /* the target is the invoice total incl. GST; false = taxable value */
     tolerance: 1,         /* rupees */
     minUnits: 5,
     minLines: 2,
     maxLines: 6,
-    kgsStep: 0.1,         /* normal KGS quantities */
-    kgsFine: 0.001,       /* balancing line */
-    roundOff: true,       /* invoice total rounded to whole rupees */
+    kgsStep: 0.1,         /* normal decimal-unit quantities */
+    kgsFine: 0.001,       /* the adjusting step */
+    roundOff: true,
+    mixTaxFree: true,     /* a nil-rated line forces a taxable line onto the invoice */
+    reserveFrac: 0.03,    /* share of a decimal item's stock held back for adjusting */
+    polish: true,         /* local search that closes the last rupee or two */
     seed: 20261210
   };
 
@@ -41,30 +51,47 @@ var ALLOC = (function () {
       return ((t ^ t >>> 14) >>> 0) / 4294967296;
     };
   }
-  function shuffle(arr, rng) {
-    for (var i = arr.length - 1; i > 0; i--) {
-      var j = Math.floor(rng() * (i + 1)); var t = arr[i]; arr[i] = arr[j]; arr[j] = t;
-    }
-    return arr;
-  }
 
   function unitValue(it, basisInclGst) {
     return basisInclGst ? it.rate * (1 + (Number(it.gst) || 0) / 100) : it.rate;
   }
-  function coarseStep(it, o) { return isKgs(it.uqc) ? o.kgsStep : 1; }
-  function fineStep(it, o) { return isKgs(it.uqc) ? o.kgsFine : 1; }
+  function coarseStep(it, o) { return isDecimalUnit(it.uqc) ? o.kgsStep : 1; }
+  function fineStep(it, o) { return isDecimalUnit(it.uqc) ? o.kgsFine : 1; }
+  /* stock a bulk line may touch — decimal items keep a slice back for adjusting */
+  function bulkRoom(p, o) {
+    if (!isDecimalUnit(p.uqc)) return p.left;
+    return Math.max(0, p.left - Math.min(p.opening * o.reserveFrac, p.left * 0.5));
+  }
 
-  /* what the invoice actually totals — mirrors INV.compute() */
+  /* what the invoice really totals — mirrors INV.compute() */
   function evaluate(lines, o) {
     var taxable = 0, tax = 0;
-    lines.forEach(function (l) {
-      var amt = round2(l.qty * l.item.rate);
+    for (var i = 0; i < lines.length; i++) {
+      var amt = round2(lines[i].qty * lines[i].item.rate);
       taxable += amt;
-      tax += round2(amt * (Number(l.item.gst) || 0) / 100);
-    });
+      tax += round2(amt * (Number(lines[i].item.gst) || 0) / 100);
+    }
     taxable = round2(taxable); tax = round2(tax);
     var gross = round2(taxable + tax);
     return { taxable: taxable, tax: tax, gross: gross, grand: o.roundOff ? Math.round(gross) : gross };
+  }
+
+  /* pick without replacement, weighted by the stock value still on the shelf, so every
+     item depletes at a similar pace and the cheap fine-grained ones stay available */
+  function pickWeighted(list, count, o, rng) {
+    var pool = list.slice(), out = [];
+    while (pool.length && out.length < count) {
+      var w = [], tot = 0;
+      for (var i = 0; i < pool.length; i++) {
+        var v = Math.max(pool[i].left, 0) * unitValue(pool[i], o.basisInclGst);
+        w.push(v); tot += v;
+      }
+      if (tot <= 0) break;
+      var r = rng() * tot, acc = 0, hit = pool.length - 1;
+      for (var j = 0; j < pool.length; j++) { acc += w[j]; if (r <= acc) { hit = j; break; } }
+      out.push(pool[hit]); pool.splice(hit, 1);
+    }
+    return out;
   }
 
   /* one invoice */
@@ -72,20 +99,28 @@ var ALLOC = (function () {
     var o = opts;
     var avail = pool.filter(function (p) { return p.left > 1e-9 && p.rate > 0; });
     if (!avail.length || !(target > 0)) {
-      return { lines: [], target: target, totals: evaluate([], o), diff: target, status: 'no-stock' };
+      return {
+        lines: [], target: round2(target), totals: evaluate([], o), diff: round2(target),
+        status: 'no-stock', reason: avail.length ? 'target is zero' : 'no stock left'
+      };
     }
 
-    /* the balancing item: the one whose smallest possible step is worth the least.
-       It is kept as a normal line, so the fine adjustment hides inside its quantity. */
-    var balancer = null, bestInc = Infinity;
+    var taxableItems = avail.filter(function (p) { return (Number(p.gst) || 0) > 0; });
+    var want = Math.min(avail.length, o.minLines + Math.floor(rng() * (o.maxLines - o.minLines + 1)));
+    var chosen = pickWeighted(avail, want, o, rng);
+
+    /* a nil-rated line must travel with a taxable one */
+    if (o.mixTaxFree && taxableItems.length && !chosen.some(function (p) { return (Number(p.gst) || 0) > 0; })) {
+      var seed = pickWeighted(taxableItems, 1, o, rng)[0];
+      if (seed) { chosen[chosen.length - 1] = seed; chosen.unshift(chosen.pop()); }
+    }
+    /* the adjusting item: cheapest possible step, so the last rupee can be dialled in */
+    var fineBest = null, bestInc = Infinity;
     avail.forEach(function (p) {
       var inc = unitValue(p, o.basisInclGst) * fineStep(p, o);
-      if (inc < bestInc - 1e-12) { bestInc = inc; balancer = p; }
+      if (isDecimalUnit(p.uqc) && inc < bestInc - 1e-12) { bestInc = inc; fineBest = p; }
     });
-
-    var want = Math.min(avail.length, o.minLines + Math.floor(rng() * (o.maxLines - o.minLines + 1)));
-    var chosen = shuffle(avail.slice(), rng).slice(0, want);
-    if (balancer && chosen.indexOf(balancer) === -1) chosen[chosen.length - 1] = balancer;
+    if (fineBest && chosen.indexOf(fineBest) === -1) chosen[chosen.length - 1] = fineBest;
 
     var lines = [], byKey = {};
     function qtyOf(p) { return byKey[p.key] ? byKey[p.key].qty : 0; }
@@ -93,37 +128,41 @@ var ALLOC = (function () {
       if (byKey[p.key]) byKey[p.key].qty = round3(byKey[p.key].qty + q);
       else { byKey[p.key] = { item: p, qty: round3(q) }; lines.push(byKey[p.key]); }
     }
-    function room(p) { return p.left - qtyOf(p); }
+    function room(p, bulk) { return (bulk ? bulkRoom(p, o) : p.left) - qtyOf(p); }
 
     var remaining = target;
 
-    /* 1. spread the target over the chosen lines, coarse steps, >= minUnits where it fits */
+    /* 1. spread the target over the chosen lines */
     chosen.forEach(function (p, idx) {
       var leftLines = chosen.length - idx;
       var uv = unitValue(p, o.basisInclGst), st = coarseStep(p, o);
       var share = remaining * (0.55 + rng() * 0.9) / (leftLines + 0.6);
-      var qty = floorTo(Math.min(share / uv, p.left, remaining / uv), st);
-      if (qty > 0 && qty < o.minUnits && p.left >= o.minUnits && o.minUnits * uv <= remaining) {
-        qty = floorTo(Math.min(o.minUnits, p.left, remaining / uv), st);
+      var cap = Math.min(share / uv, room(p, true), remaining / uv);
+      var qty = floorTo(Math.max(cap, 0), st);
+      if (qty > 0 && qty < o.minUnits && room(p, true) >= o.minUnits && o.minUnits * uv <= remaining) {
+        qty = floorTo(Math.min(o.minUnits, room(p, true), remaining / uv), st);
       }
       if (qty <= 0) return;
       addQty(p, qty);
       remaining = round2(remaining - qty * uv);
     });
 
-    /* 2. close the gap. Coarse steps on the lines already on the invoice first (keeps
-          quantities natural), then fine steps, then — only if still short — a new line. */
-    function close(cands, stepOf, limit) {
+    /* 2. close the gap: coarse steps on the lines already here, then fine steps,
+          then any item with stock. Re-sync against the real total each pass so the
+          per-line GST rounding costs nothing. */
+    var allowance = o.roundOff ? 0.49 : 0;
+    function close(cands, stepOf, bulk, limit) {
       var guard = 0, added = 0;
       while (remaining > 1e-9 && guard++ < limit) {
         var best = null;
-        cands().forEach(function (p) {
-          var st = stepOf(p), uv = unitValue(p, o.basisInclGst), inc = uv * st;
-          if (room(p) < st - 1e-9 || inc > remaining + 1e-9) return;
+        var list = cands();
+        for (var i = 0; i < list.length; i++) {
+          var p = list[i], st = stepOf(p), uv = unitValue(p, o.basisInclGst), inc = uv * st;
+          if (room(p, bulk) < st - 1e-9 || inc > remaining + 1e-9) continue;
           if (!best || inc > best.inc + 1e-12) best = { p: p, inc: inc, st: st };
-        });
+        }
         if (!best) return added;
-        var n = Math.min(Math.floor(remaining / best.inc + 1e-9), Math.floor(room(best.p) / best.st + 1e-9));
+        var n = Math.min(Math.floor(remaining / best.inc + 1e-9), Math.floor(room(best.p, bulk) / best.st + 1e-9));
         if (n <= 0) return added;
         addQty(best.p, round3(n * best.st));
         added++;
@@ -135,30 +174,32 @@ var ALLOC = (function () {
     var anyItem = function () { return avail; };
     var coarse = function (p) { return coarseStep(p, o); };
     var fine = function (p) { return fineStep(p, o); };
-    /* rounding the invoice off to whole rupees lets us aim a shade above the target */
-    var allowance = o.roundOff ? 0.49 : 0;
 
     for (var pass = 0; pass < 8; pass++) {
-      /* re-sync the budget against what the invoice really totals, so per-line GST
-         rounding cannot leave a rupee on the table */
       var now = evaluate(lines, o);
       remaining = round2(target + allowance - now.gross);
       if (remaining <= 1e-9) break;
-      var moved = close(onInvoice, coarse, 60) + close(onInvoice, fine, 60);
-      if (!moved && remaining >= o.tolerance) {
-        moved += close(anyItem, coarse, 40) + close(anyItem, fine, 40);
-      }
+      var moved = close(onInvoice, coarse, true, 60) + close(onInvoice, fine, true, 60);
+      if (!moved) moved += close(anyItem, coarse, true, 40) + close(anyItem, fine, true, 40);
+      /* last resort: dip into the slice held back on decimal items */
+      if (!moved) moved += close(anyItem, fine, false, 40);
       if (!moved) break;
     }
 
-    /* 3. real totals; per-line GST rounding or the round-off line can tip a rupee over
-          the target — trim the finest line back until it sits at or below it */
+    /* 3. the round-off line can tip a rupee over the target — trim back, but never
+          drop the only taxable line while a nil-rated one is on the invoice */
     var totals = evaluate(lines, o), trims = 0;
-    while (totals.grand > target + 1e-9 && trims++ < 30 && lines.length) {
+    function taxableLines() { return lines.filter(function (l) { return (Number(l.item.gst) || 0) > 0; }); }
+    function freeLines() { return lines.filter(function (l) { return !(Number(l.item.gst) || 0); }); }
+    while (totals.grand > target + 1e-9 && trims++ < 40 && lines.length) {
       var cut = null;
-      for (var i = lines.length - 1; i >= 0; i--) {
-        var f = fineStep(lines[i].item, o);
-        if (lines[i].qty > f - 1e-9) { cut = { line: lines[i], f: f }; break; }
+      for (var k = lines.length - 1; k >= 0; k--) {
+        var f = fineStep(lines[k].item, o);
+        if (lines[k].qty <= f - 1e-9) continue;
+        var isOnlyTaxable = o.mixTaxFree && (Number(lines[k].item.gst) || 0) > 0
+          && taxableLines().length === 1 && freeLines().length > 0;
+        if (isOnlyTaxable && lines[k].qty <= f + 1e-9) continue;   /* would zero it out */
+        cut = { line: lines[k], f: f }; break;
       }
       if (!cut) break;
       cut.line.qty = round3(cut.line.qty - cut.f);
@@ -169,15 +210,112 @@ var ALLOC = (function () {
       totals = evaluate(lines, o);
     }
 
-    /* 4. consume the stock */
-    lines.forEach(function (l) { l.item.left = round3(l.item.left - l.qty); });
+    /* 4. polish: when a rupee or two is still missing, give back a few whole units of one
+          line and buy the gap back with the finest decimal item available */
+    if (o.polish) {
+      totals = evaluate(lines, o);
+      var gap = round2(target - totals.grand);
+      if (gap > 0) {
+        var adj = null, adjInc = Infinity;
+        avail.forEach(function (p) {
+          if (!isDecimalUnit(p.uqc)) return;
+          if (p.left - qtyOf(p) < fineStep(p, o)) return;
+          var inc = unitValue(p, o.basisInclGst) * fineStep(p, o);
+          if (inc < adjInc) { adjInc = inc; adj = p; }
+        });
+        if (adj) {
+          var bestPlan = null;
+          var snapshot = lines.map(function (l) { return { item: l.item, qty: l.qty }; });
+          for (var li = 0; li < snapshot.length; li++) {
+            var L = snapshot[li], stL = coarseStep(L.item, o);
+            if (L.item === adj) continue;
+            for (var give = 0; give <= 25; give++) {
+              var trial = snapshot.map(function (l) { return { item: l.item, qty: l.qty }; });
+              if (give > 0) {
+                if (trial[li].qty < give * stL - 1e-9) break;
+                trial[li].qty = round3(trial[li].qty - give * stL);
+              }
+              var adjLine = null;
+              for (var z = 0; z < trial.length; z++) if (trial[z].item === adj) adjLine = trial[z];
+              if (!adjLine) { adjLine = { item: adj, qty: 0 }; trial.push(adjLine); }
+              var baseQty = adjLine.qty;
+              var t0 = evaluate(trial.filter(function (l) { return l.qty > 1e-9; }), o);
+              var budget = round2(target + allowance - t0.gross);
+              if (budget < -1e-9) continue;
+              var addN = Math.floor(budget / adjInc + 1e-9);
+              var maxN = Math.floor((adj.left - baseQty) / fineStep(adj, o) + 1e-9);
+              addN = Math.min(addN, Math.max(0, maxN));
+              adjLine.qty = round3(baseQty + addN * fineStep(adj, o));
+              var kept = trial.filter(function (l) { return l.qty > 1e-9; });
+              if (!kept.length) continue;
+              if (o.mixTaxFree && kept.some(function (l) { return !(Number(l.item.gst) || 0); })
+                && !kept.some(function (l) { return (Number(l.item.gst) || 0) > 0; })) continue;
+              var tt = evaluate(kept, o);
+              if (tt.grand > target + 1e-9) continue;
+              var d = round2(target - tt.grand);
+              if (!bestPlan || d < bestPlan.diff - 1e-9) bestPlan = { lines: kept, diff: d, totals: tt };
+              if (d <= 0) break;
+            }
+            if (bestPlan && bestPlan.diff <= 0) break;
+          }
+          if (bestPlan && bestPlan.diff < gap - 1e-9) {
+            lines = bestPlan.lines;
+            byKey = {};
+            lines.forEach(function (l) { byKey[l.item.key] = l; });
+            totals = bestPlan.totals;
+          }
+        }
+      }
+    }
+
+    /* 5. a nil-rated invoice with no taxable line is not allowed to stand */
+    if (o.mixTaxFree && lines.length && !lines.some(function (l) { return (Number(l.item.gst) || 0) > 0; })
+      && taxableItems.length) {
+      var cheap = null;
+      taxableItems.forEach(function (p) {
+        var uv = unitValue(p, o.basisInclGst) * coarseStep(p, o);
+        if (!cheap || uv < cheap.uv) cheap = { p: p, uv: uv };
+      });
+      if (cheap && cheap.uv <= target) {
+        /* drop value from the nil-rated lines, then buy one unit of the taxable item */
+        var needed = cheap.uv, idx = lines.length - 1;
+        while (needed > 0 && idx >= 0) {
+          var l = lines[idx], uvl = unitValue(l.item, o.basisInclGst), stl = coarseStep(l.item, o);
+          var give2 = Math.min(l.qty, floorTo(needed / uvl, stl) + stl);
+          l.qty = round3(Math.max(0, l.qty - give2));
+          needed = round2(needed - give2 * uvl);
+          idx--;
+        }
+        lines = lines.filter(function (x) { return x.qty > 1e-9; });
+        lines.push({ item: cheap.p, qty: coarseStep(cheap.p, o) });
+        byKey = {}; lines.forEach(function (x) { byKey[x.item.key] = x; });
+        totals = evaluate(lines, o);
+        /* re-close whatever is left */
+        remaining = round2(target + allowance - totals.gross);
+        if (remaining > 0) { close(onInvoice, coarse, true, 40); close(onInvoice, fine, false, 40); }
+        totals = evaluate(lines, o);
+      }
+    }
+
+    /* 6. take the stock, never below zero */
+    lines.forEach(function (l) {
+      l.item.left = round3(Math.max(0, l.item.left - l.qty));
+    });
 
     var diff = round2(target - totals.grand);
+    var status = lines.length === 0 ? (avail.length ? 'no-fit' : 'no-stock')
+      : (Math.abs(diff) < o.tolerance ? 'ok' : 'short');
+    var reason = '';
+    if (status !== 'ok') {
+      var fineLeft = pool.filter(function (p) { return isDecimalUnit(p.uqc) && p.left > p.rate && p.rate > 0; });
+      if (!avail.length) reason = 'no stock left';
+      else if (lines.length === 0) reason = 'the target is smaller than one unit of anything in stock';
+      else if (!fineLeft.length) reason = 'no decimal-unit (KGS/LTR…) stock left to fine-tune with';
+      else reason = 'the stock still on hand cannot add up to this target';
+    }
     return {
       lines: lines.map(function (l) { return { item: l.item, qty: l.qty }; }),
-      target: round2(target), totals: totals, diff: diff,
-      status: lines.length === 0 ? (avail.length ? 'no-fit' : 'no-stock')
-        : (Math.abs(diff) < o.tolerance ? 'ok' : 'short')
+      target: round2(target), totals: totals, diff: diff, status: status, reason: reason
     };
   }
 
@@ -186,25 +324,48 @@ var ALLOC = (function () {
     var o = Object.assign({}, DEFAULTS, options || {});
     var rng = rngFrom(o.seed);
     var pool = items.map(function (it, i) {
+      var stock = Number(it.stock) || 0;
       return {
         key: 'i' + i, desc: it.desc, hsn: it.hsn, uqc: it.uqc,
         rate: Number(it.rate) || 0, gst: Number(it.gst) || 0,
-        opening: Number(it.stock) || 0, left: Number(it.stock) || 0
+        opening: stock, left: stock
       };
     });
+    var stockValue = pool.reduce(function (a, p) {
+      return a + (p.opening >= 1e9 ? 0 : p.opening * unitValue(p, o.basisInclGst));
+    }, 0);
+    var targetTotal = targets.reduce(function (a, t) { return a + (Number(t.target) || 0); }, 0);
+
+    var matched = 0, short = 0, none = 0, invoiced = 0, negative = 0;
     var out = targets.map(function (t) {
       var plan = planInvoice(pool, Number(t.target) || 0, o, rng);
       plan.meta = t;
+      invoiced += plan.totals.grand;
+      if (plan.status === 'ok') matched++;
+      else if (plan.status === 'short') short++;
+      else none++;
       return plan;
     });
+    pool.forEach(function (p) { if (p.left < -1e-9) negative++; p.left = Math.max(0, round3(p.left)); });
+
+    var decimalLeft = pool.filter(function (p) { return isDecimalUnit(p.uqc) && p.left > 1e-6; });
     return {
       plans: out,
       stock: pool.map(function (p) {
         return { desc: p.desc, uqc: p.uqc, opening: p.opening, used: round3(p.opening - p.left), left: round3(p.left) };
       }),
+      summary: {
+        stockValue: round2(stockValue), targetTotal: round2(targetTotal), invoiced: round2(invoiced),
+        matched: matched, short: short, none: none, negativeStock: negative,
+        decimalItemsLeft: decimalLeft.length,
+        decimalItemsTotal: pool.filter(function (p) { return isDecimalUnit(p.uqc); }).length
+      },
       options: o
     };
   }
 
-  return { run: run, planInvoice: planInvoice, evaluate: evaluate, isKgs: isKgs, DEFAULTS: DEFAULTS };
+  return {
+    run: run, planInvoice: planInvoice, evaluate: evaluate,
+    isKgs: isKgs, isDecimalUnit: isDecimalUnit, DEFAULTS: DEFAULTS
+  };
 })();
