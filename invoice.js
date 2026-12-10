@@ -311,7 +311,7 @@ table.hsn tr.tot td{font-weight:bold}
       + '</tr></thead><tbody>' + rows
       + '<tr class="filler"><td class="c-sl"></td><td class="c-par"></td><td class="c-hsn"></td><td class="c-gst"></td><td class="c-qty"></td><td class="c-rate"></td><td class="c-per"></td><td class="c-amt"></td></tr>'
       + '<tr class="totrow"><td class="c-sl"></td><td class="c-par">Total</td><td class="c-hsn"></td><td class="c-gst"></td>'
-      + '<td class="c-qty">' + (t.qtyTotal ? qtyFmt(t.qtyTotal) + (commonUnit(inv) ? ' ' + esc(commonUnit(inv)) : '') : '') + '</td><td class="c-rate"></td><td class="c-per"></td>'
+      + '<td class="c-qty">' + (t.qtyTotal && commonUnit(inv) ? qtyFmt(t.qtyTotal) + ' ' + esc(commonUnit(inv)) : '') + '</td><td class="c-rate"></td><td class="c-per"></td>'
       + '<td class="c-amt">₹ ' + money(t.grand) + '</td></tr>'
       + '</tbody></table></div>';
 

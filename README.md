@@ -21,6 +21,34 @@ your computer, and your company details are stored only in your own browser (loc
 5. **Step 3** — every row is listed with **👁 Preview** and **⬇ PDF**. Or take the lot:
    **All PDFs (ZIP)** / **All in one PDF**.
 
+## Two modes
+
+**Sheet → invoices** — your sheet already has the quantities; every row becomes an invoice.
+
+**Targets → invoices** — you have an Item Master (rate, GST, opening stock) and a target amount
+per invoice; the tool picks the items and works out the quantities itself:
+
+1. Import the **Item Master** — item, HSN/SAC, UQC, rate, GST %, opening stock.
+2. Import a **targets** sheet (invoice no., date, party, GSTIN, state, target amount) or build the
+   targets right there: *N invoices, a total to split, party, first date*.
+3. Set the **allocation rules** and press **Generate invoices**.
+
+What it guarantees:
+
+- the invoice total lands **at or below the target**, short by less than the tolerance (₹1 default)
+- **stock is respected** — quantities are capped by what is left after the earlier invoices, and a
+  Remaining Qty table shows what each item has left
+- a line keeps **at least the minimum units** (5 by default) when that item has the stock and the
+  target can afford it
+- **KGS lines may be decimal** (0.1 steps, with a 0.001 balancing step that lands the exact figure);
+  every other UQC stays whole numbers
+- items per invoice **vary** with the target and the stock — not a fixed count
+- each invoice shows a **Match status**: matched / short by ₹X / not possible
+- unlike a formula-only workbook it **creates the item lines itself**, so brand-new invoices need no
+  prepared template
+
+`sample/item-master.xlsx` and `sample/targets.xlsx` are there to try it on.
+
 ## What it fills in for you
 
 - **Invoice number** from the sheet, else an automatic series (`26-27/1, 26-27/2 …`).
@@ -59,10 +87,12 @@ QR generator draws the UPI code. All of them sit in `vendor/`, so it works offli
 
 ```
 index.html      app shell
-app.js          import, column mapping, invoice list, bulk actions
+app.js          sheet mode: import, column mapping, invoice list, bulk actions
+target.js       target mode: item master, targets, results
+allocate.js     the allocation engine (target -> item quantities, stock aware)
 invoice.js      the Tally invoice template, GST maths, amount in words, PDF engine
 app.css         styling
-sample/         demo spreadsheet
+sample/         demo spreadsheets
 ```
 
 ## License

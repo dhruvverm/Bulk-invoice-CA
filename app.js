@@ -314,20 +314,20 @@
     return 'Invoice-' + String(inv.invNo || 'NA').replace(/[^\w.-]+/g, '_') + '-' +
       String(inv.buyer.name || '').replace(/[^\w.-]+/g, '_').slice(0, 24) + '.pdf';
   }
-  async function downloadOne(idx) {
-    var inv = INVOICES[idx];
+  async function downloadInvoice(inv) {
     busy(true, 'Building the PDF…');
     try { await INV.download(inv, S, fileName(inv)); toast('PDF downloaded'); }
     catch (e) { toast('PDF failed: ' + e.message); console.error(e); }
     busy(false);
   }
+  function downloadOne(idx) { return downloadInvoice(INVOICES[idx]); }
   function picked() {
     var set = [].slice.call(document.querySelectorAll('.pick')).filter(function (c) { return c.checked; })
       .map(function (c) { return Number(c.dataset.i); });
     return set.length ? set.map(function (i) { return INVOICES[i]; }) : INVOICES.slice();
   }
-  async function downloadZip() {
-    var list = picked();
+  async function downloadZip(listIn) {
+    var list = listIn && listIn.length ? listIn : picked();
     if (!list.length) return toast('No invoice is selected');
     var zip = new JSZip();
     for (var i = 0; i < list.length; i++) {
@@ -340,8 +340,8 @@
     saveBlob(out, 'Invoices-' + list.length + '.zip');
     busy(false); toast(list.length + ' PDFs downloaded as a ZIP');
   }
-  async function downloadMerged() {
-    var list = picked();
+  async function downloadMerged(listIn) {
+    var list = listIn && listIn.length ? listIn : picked();
     if (!list.length) return toast('No invoice is selected');
     busy(true, 'Merging…');
     try {
@@ -374,18 +374,18 @@
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
   }
 
-  var previewIdx = null;
-  function preview(idx) {
-    previewIdx = idx;
+  var previewObj = null;
+  function previewInvoice(inv) {
+    previewObj = inv;
     INV.ensureStyle();
-    var inv = INVOICES[idx];
     $('modalTitle').textContent = 'Invoice ' + inv.invNo + ' — ' + inv.buyer.name;
     $('previewHost').innerHTML = INV.buildHTML(inv, S).html;
     $('modal').classList.remove('hidden');
   }
+  function preview(idx) { previewInvoice(INVOICES[idx]); }
   function printInvoice() {
-    if (previewIdx == null) return;
-    var inv = INVOICES[previewIdx];
+    if (!previewObj) return;
+    var inv = previewObj;
     var w = window.open('', '_blank', 'width=900,height=1000');
     var css = document.getElementById('inv-style').textContent;
     w.document.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + esc(inv.invNo) + '</title><style>' + css +
@@ -426,8 +426,8 @@
       if (el.classList.contains('inv-no')) INVOICES[Number(el.dataset.i)].invNo = el.value;
       if (el.classList.contains('inv-date')) INVOICES[Number(el.dataset.i)].date = el.value;
     });
-    $('btnZip').onclick = downloadZip;
-    $('btnMerged').onclick = downloadMerged;
+    $('btnZip').onclick = function () { downloadZip(); };
+    $('btnMerged').onclick = function () { downloadMerged(); };
 
     $('btnSettings').onclick = openDrawer;
     $('btnCloseDrawer').onclick = closeDrawer;
@@ -448,10 +448,24 @@
       r.readAsDataURL(f);
     };
     $('btnModalClose').onclick = function () { $('modal').classList.add('hidden'); };
-    $('btnModalPdf').onclick = function () { if (previewIdx != null) downloadOne(previewIdx); };
+    $('btnModalPdf').onclick = function () { if (previewObj) downloadInvoice(previewObj); };
     $('btnModalPrint').onclick = printInvoice;
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { $('modal').classList.add('hidden'); closeDrawer(); } });
   }
+
+  /* shared with target.js (second mode) */
+  window.INVTOOL = {
+    settings: function () { return S; },
+    preview: previewInvoice,
+    download: downloadInvoice,
+    zip: downloadZip,
+    merged: downloadMerged,
+    fileName: fileName,
+    busy: busy,
+    toast: toast,
+    esc: esc,
+    attr: attr
+  };
 
   /* expose for quick testing */
   window.__INVTOOL = {

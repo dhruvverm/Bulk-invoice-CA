@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Invoice Generator — Excel to Tally-style PDF</title>
-<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="app.css?v=2">
 </head>
 <body>
 
@@ -22,6 +22,13 @@
 </header>
 
 <main>
+
+  <nav class="modes">
+    <button class="mode-btn active" data-mode="sheet">Sheet &rarr; invoices</button>
+    <button class="mode-btn" data-mode="target">Targets &rarr; invoices</button>
+  </nav>
+
+  <div id="modeSheet">
 
   <!-- STEP 1 : IMPORT -->
   <section class="card" id="cardImport">
@@ -73,6 +80,140 @@
     </div>
     <div class="rows-foot" id="rowsFoot"></div>
   </section>
+
+  </div><!-- /modeSheet -->
+
+  <div id="modeTarget" class="hidden">
+
+    <!-- A : ITEM MASTER -->
+    <section class="card">
+      <div class="card-head"><span class="step">1</span><h2>Item Master</h2>
+        <span class="muted">item, UQC, rate, GST % and opening stock</span></div>
+      <div class="drop sm" id="tmDrop">
+        <input type="file" id="tmFile" accept=".xlsx,.xls,.xlsm,.csv" hidden>
+        <div class="drop-inner">
+          <div class="drop-icon">&#11014;</div>
+          <p><b>Drop the Item Master sheet here</b> or click to choose</p>
+          <small>your current rates, GST and opening stock</small>
+        </div>
+      </div>
+      <div class="sheet-pick hidden" id="tmPick">
+        <label>Sheet <select id="tmSheet"></select></label>
+        <label>Header row <input type="number" id="tmHeader" min="1" value="1" style="width:70px"></label>
+      </div>
+      <div class="map-grid" id="tmMap"></div>
+      <div class="map-check hidden" id="tmSummary"></div>
+    </section>
+
+    <!-- B : TARGETS -->
+    <section class="card">
+      <div class="card-head"><span class="step">2</span><h2>Targets</h2>
+        <span class="muted">one target amount per invoice</span></div>
+      <div class="two-col">
+        <div>
+          <div class="drop sm" id="tgDrop">
+            <input type="file" id="tgFile" accept=".xlsx,.xls,.xlsm,.csv" hidden>
+            <div class="drop-inner">
+              <div class="drop-icon">&#11014;</div>
+              <p><b>Drop a targets sheet</b> or click to choose</p>
+              <small>invoice no., date, party, target amount</small>
+            </div>
+          </div>
+          <div class="sheet-pick hidden" id="tgPick">
+            <label>Sheet <select id="tgSheet"></select></label>
+            <label>Header row <input type="number" id="tgHeader" min="1" value="1" style="width:70px"></label>
+          </div>
+          <div class="map-grid" id="tgMap"></div>
+        </div>
+        <div class="quick">
+          <h4>&hellip;or build the targets here</h4>
+          <div class="two">
+            <label>How many invoices<input type="number" id="qNum" value="10" min="1"></label>
+            <label>Total to split<input type="number" id="qTotal" value="500000"></label>
+          </div>
+          <label>Party name<input id="qParty" placeholder="Customer Name"></label>
+          <div class="two">
+            <label>First invoice date<input type="date" id="qDate"></label>
+            <label>Invoice no. prefix<input id="qPrefix" placeholder="26-27/"></label>
+          </div>
+          <label class="chk"><input type="checkbox" id="qVary" checked> vary the amounts instead of splitting evenly</label>
+          <button class="btn" id="qMake">Create targets</button>
+        </div>
+      </div>
+      <div class="table-wrap short hidden" id="tgWrap">
+        <table class="rows" id="tgTable"><thead><tr>
+          <th style="width:34px">#</th><th>Invoice No.</th><th>Date</th><th>Party</th>
+          <th class="num">Target &#8377;</th><th style="width:40px"></th>
+        </tr></thead><tbody id="tgBody"></tbody></table>
+      </div>
+      <div class="rows-foot" id="tgFoot"></div>
+    </section>
+
+    <!-- C : RULES -->
+    <section class="card">
+      <div class="card-head"><span class="step">3</span><h2>Allocation rules</h2>
+        <div class="head-actions"><button class="btn primary" id="btnGenerate">&#9881; Generate invoices</button></div>
+      </div>
+      <div class="opt-grid">
+        <label>Target is
+          <select id="oBasis">
+            <option value="total">the invoice total (with GST)</option>
+            <option value="taxable">the taxable value (before GST)</option>
+          </select></label>
+        <label>Tolerance &#8377;<input type="number" id="oTol" value="1" step="0.01" min="0.01"></label>
+        <label>Minimum units per line<input type="number" id="oMin" value="5" min="0"></label>
+        <label>Lines per invoice — min<input type="number" id="oLinesMin" value="2" min="1"></label>
+        <label>Lines per invoice — max<input type="number" id="oLinesMax" value="6" min="1"></label>
+        <label>KGS quantity step
+          <select id="oKgs"><option value="0.1">0.1 kg</option><option value="0.01">0.01 kg</option><option value="1">1 kg</option></select></label>
+        <label>Balancing step (KGS)
+          <select id="oFine"><option value="0.001">0.001 kg — exact match</option><option value="0.01">0.01 kg</option><option value="0.1">0.1 kg</option></select></label>
+        <label>Shuffle seed<input type="number" id="oSeed" value="20261210"></label>
+      </div>
+      <details class="notes">
+        <summary>How the allocation works</summary>
+        <table class="notes-table">
+          <tr><th>Item Master</th><td>Your current item rates, GST and opening stock. No row limit.</td></tr>
+          <tr><th>Targets</th><td>One row per invoice. Items per invoice vary with the target and the stock; not a fixed count.</td></tr>
+          <tr><th>Allocation</th><td>Lines keep at least the minimum units where that much stock is available; quantities are then reallocated to bring the difference from the target within the tolerance where feasible.</td></tr>
+          <tr><th>KGS</th><td>KGS quantities may be decimal (up to 3 places); every other UQC is whole numbers.</td></tr>
+          <tr><th>Match</th><td>Invoice totals are kept at or below the target; the shortfall stays under the tolerance (&#8377;1 by default).</td></tr>
+          <tr><th>Edit a target</th><td>Change the Target in the list and press Generate again — the invoices are rebuilt from the same seed, so untouched ones stay as they were.</td></tr>
+          <tr><th>Stock</th><td>Quantities are capped by the stock left after earlier invoices. Check Match status / Remaining Qty when a target cannot be reached.</td></tr>
+          <tr><th>New invoices</th><td>Unlike the formula-only workbook, this creates the item-selection lines itself — no prepared detail template needed.</td></tr>
+          <tr><th>Precision</th><td>Non-KGS quantities are whole numbers, so an exact match is not guaranteed when stock or the item selection is limited.</td></tr>
+        </table>
+      </details>
+    </section>
+
+    <!-- D : RESULTS -->
+    <section class="card hidden" id="cardOut">
+      <div class="card-head"><span class="step">4</span><h2>Generated invoices</h2>
+        <div class="head-actions">
+          <span id="outChips"></span>
+          <button class="btn ghost" id="btnOutZip">&#11015; All PDFs (ZIP)</button>
+          <button class="btn ghost" id="btnOutMerged">&#11015; All in one PDF</button>
+        </div></div>
+      <div class="table-wrap">
+        <table class="rows" id="outTable"><thead><tr>
+          <th style="width:34px"><input type="checkbox" id="outAll" checked></th>
+          <th>Invoice No.</th><th>Date</th><th>Party</th><th class="num">Lines</th>
+          <th class="num">Target</th><th class="num">Invoice total</th><th class="num">Diff</th>
+          <th>Match status</th><th style="width:186px">Action</th>
+        </tr></thead><tbody id="outBody"></tbody></table>
+      </div>
+      <div class="rows-foot" id="outFoot"></div>
+      <details class="notes" id="stockBox">
+        <summary>Stock after these invoices</summary>
+        <div class="table-wrap short">
+          <table class="rows" id="stockTable"><thead><tr>
+            <th>Item</th><th>UQC</th><th class="num">Opening</th><th class="num">Used</th><th class="num">Remaining Qty</th>
+          </tr></thead><tbody id="stockBody"></tbody></table>
+        </div>
+      </details>
+    </section>
+
+  </div><!-- /modeTarget -->
 
 </main>
 
@@ -169,7 +310,9 @@
 <script src="vendor/jspdf.umd.min.js"></script>
 <script src="vendor/jszip.min.js"></script>
 <script src="vendor/qrcode.min.js"></script>
-<script src="invoice.js"></script>
-<script src="app.js"></script>
+<script src="invoice.js?v=2"></script>
+<script src="allocate.js?v=2"></script>
+<script src="app.js?v=2"></script>
+<script src="target.js?v=2"></script>
 </body>
 </html>
