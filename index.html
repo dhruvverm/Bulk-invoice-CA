@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Invoice Generator — Excel to Tally-style PDF</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">₹</span>
+    <div>
+      <h1>Invoice Generator</h1>
+      <p>Import your sheet — a Download PDF button on every row</p>
+    </div>
+  </div>
+  <div class="topbar-actions">
+    <button class="btn ghost" id="btnSettings">⚙ Company Settings</button>
+  </div>
+</header>
+
+<main>
+
+  <!-- STEP 1 : IMPORT -->
+  <section class="card" id="cardImport">
+    <div class="card-head"><span class="step">1</span><h2>Import your Excel / CSV</h2></div>
+    <div class="drop" id="drop">
+      <input type="file" id="file" accept=".xlsx,.xls,.xlsm,.csv" hidden>
+      <div class="drop-inner">
+        <div class="drop-icon">⬆</div>
+        <p><b>Drag your file here</b> or click to choose one</p>
+        <small>.xlsx · .xls · .csv — every row of the sheet becomes an invoice line</small>
+        <button class="btn primary" id="btnChoose">Choose File</button>
+      </div>
+    </div>
+    <div class="file-info hidden" id="fileInfo"></div>
+  </section>
+
+  <!-- STEP 2 : MAPPING -->
+  <section class="card hidden" id="cardMap">
+    <div class="card-head"><span class="step">2</span><h2>Column mapping</h2>
+      <span class="muted" id="mapHint">Auto-detected — change any column that looks wrong</span></div>
+    <div class="sheet-pick">
+      <label>Sheet <select id="sheetSel"></select></label>
+      <label>Header row <input type="number" id="headerRow" min="1" value="1" style="width:70px"></label>
+      <label class="chk"><input type="checkbox" id="groupByInv"> Group rows with the same Invoice No. into one invoice</label>
+    </div>
+    <div class="map-grid" id="mapGrid"></div>
+    <div class="map-check" id="mapCheck"></div>
+  </section>
+
+  <!-- STEP 3 : ROWS -->
+  <section class="card hidden" id="cardRows">
+    <div class="card-head"><span class="step">3</span><h2>Payments / Invoices</h2>
+      <div class="head-actions">
+        <input type="search" id="search" placeholder="Search party / HSN / amount…">
+        <button class="btn ghost" id="btnZip">⬇ All PDFs (ZIP)</button>
+        <button class="btn ghost" id="btnMerged">⬇ All in one PDF</button>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="rows" id="rowsTable">
+        <thead><tr>
+          <th style="width:34px"><input type="checkbox" id="chkAll"></th>
+          <th>Invoice No.</th><th>Date</th><th>Party</th><th>Particulars</th>
+          <th class="num">Qty</th><th class="num">Rate</th><th class="num">Taxable</th>
+          <th class="num">GST</th><th class="num">Total</th><th style="width:190px">Action</th>
+        </tr></thead>
+        <tbody id="rowsBody"></tbody>
+      </table>
+    </div>
+    <div class="rows-foot" id="rowsFoot"></div>
+  </section>
+
+</main>
+
+<!-- SETTINGS DRAWER -->
+<div class="drawer-bg hidden" id="drawerBg"></div>
+<aside class="drawer hidden" id="drawer">
+  <div class="drawer-head"><h2>Company Settings</h2><button class="x" id="btnCloseDrawer">✕</button></div>
+  <div class="drawer-body">
+
+    <h3>Seller (your firm)</h3>
+    <label>Firm name<input id="s_name"></label>
+    <label>Address (one line per row)<textarea id="s_addr" rows="3"></textarea></label>
+    <div class="two">
+      <label>State name<input id="s_state"></label>
+      <label>State code<input id="s_code"></label>
+    </div>
+    <label>E-Mail<input id="s_email"></label>
+    <div class="two">
+      <label>GSTIN/UIN<input id="s_gstin"></label>
+      <label>Company's PAN<input id="s_pan"></label>
+    </div>
+
+    <h3>Bank details</h3>
+    <div class="two">
+      <label>Bank name<input id="b_bank"></label>
+      <label>A/c No.<input id="b_ac"></label>
+    </div>
+    <label>Branch &amp; IFS Code<input id="b_ifsc"></label>
+    <label>UPI ID (for the Scan-to-pay QR — optional)<input id="b_upi" placeholder="name@okhdfcbank"></label>
+
+    <h3>Default buyer (used when the sheet has no buyer details)</h3>
+    <label>Buyer name<input id="c_name"></label>
+    <label>Buyer address<textarea id="c_addr" rows="2"></textarea></label>
+    <div class="two">
+      <label>Buyer GSTIN/UIN<input id="c_gstin"></label>
+      <label>Buyer state<input id="c_state"></label>
+    </div>
+    <div class="two">
+      <label>Buyer state code<input id="c_code"></label>
+      <label>Place of Supply<input id="c_pos"></label>
+    </div>
+    <label class="chk"><input type="checkbox" id="c_sameShip" checked> Consignee (Ship to) = Buyer (Bill to)</label>
+    <label>Consignee name (if different)<input id="c_shipname"></label>
+    <label>Consignee address<textarea id="c_shipaddr" rows="2"></textarea></label>
+
+    <h3>Invoice defaults</h3>
+    <div class="two">
+      <label>Invoice no. prefix<input id="d_prefix" placeholder="26-27/"></label>
+      <label>Start number<input id="d_start" type="number" value="1"></label>
+    </div>
+    <div class="two">
+      <label>Invoice date<input id="d_date" type="date"></label>
+      <label>Default GST %<input id="d_gst" type="number" step="0.01" value="0"></label>
+    </div>
+    <label>Particulars when the description is blank<input id="d_desc" placeholder="Supply of Goods"></label>
+    <label>Sub-line, printed in italics (e.g. "2026 June")<input id="d_sub"></label>
+    <div class="two">
+      <label>Terms of Delivery<input id="d_terms"></label>
+      <label>Mode/Terms of Payment<input id="d_mode"></label>
+    </div>
+    <label class="chk"><input type="checkbox" id="d_round" checked> Round the total off to whole rupees</label>
+    <label class="chk"><input type="checkbox" id="d_hsnsum" checked> Print the HSN/SAC tax summary table when GST applies</label>
+    <label>Declaration (optional)<textarea id="d_decl" rows="2"></textarea></label>
+    <label>Footer line<input id="d_footer" value="This is a Computer Generated Invoice"></label>
+    <label>Signature image (optional)<input type="file" id="d_sign" accept="image/*"></label>
+    <div id="signPrev"></div>
+  </div>
+  <div class="drawer-foot">
+    <button class="btn ghost" id="btnResetSettings">Reset</button>
+    <button class="btn primary" id="btnSaveSettings">Save</button>
+  </div>
+</aside>
+
+<!-- PREVIEW MODAL -->
+<div class="modal hidden" id="modal">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h2 id="modalTitle">Invoice preview</h2>
+      <div>
+        <button class="btn primary" id="btnModalPdf">⬇ Download PDF</button>
+        <button class="btn ghost" id="btnModalPrint">🖨 Print</button>
+        <button class="x" id="btnModalClose">✕</button>
+      </div>
+    </div>
+    <div class="modal-body"><div id="previewHost"></div></div>
+  </div>
+</div>
+
+<div class="toast hidden" id="toast"></div>
+<div class="busy hidden" id="busy"><div class="spinner"></div><span id="busyText">Working…</span></div>
+
+<script src="vendor/xlsx.full.min.js"></script>
+<script src="vendor/html2canvas.min.js"></script>
+<script src="vendor/jspdf.umd.min.js"></script>
+<script src="vendor/jszip.min.js"></script>
+<script src="vendor/qrcode.min.js"></script>
+<script src="invoice.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
