@@ -37,6 +37,11 @@ What it guarantees:
 
 - the invoice total lands **at or below the target**, short by less than the tolerance (₹1 default)
 - a **nil-rated (0 % GST) item never goes alone** — the invoice always carries a taxable item too
+- **every item keeps a minimum closing quantity** (10 by default, and settable) — an item
+  already down to it is never picked, so no item is emptied
+- **the draw is paced across the run**: one line of every invoice goes to the item furthest
+  behind, so the stock lasts to the last invoice instead of a few items carrying it. Give
+  targets that add up to the sellable stock and every item finishes on exactly its minimum
 - **stock is respected and never goes negative** — quantities are capped by what is left after the
   earlier invoices, and a Remaining Qty table shows what each item has left
 - items are picked **in proportion to the stock still on them**, so nothing runs dry early and long

@@ -10,10 +10,14 @@
      can afford it
    - quantities of weight/volume/length units (KGS, LTR, MTR...) may carry up to 3 decimals;
      every other UQC is whole numbers
-   - stock is consumed in order and can never go negative
+   - stock is consumed in order, can never go negative, and every item keeps a minimum
+     closing quantity (10 by default) that no invoice may touch — an item down to that
+     minimum is simply not picked
    - when a nil-rated (0 % GST) item is used, the invoice also carries a taxable item
    - decimal-unit stock is what lets an invoice land exactly, so a slice of it is held back
      from bulk lines and spent only on the final adjustment
+   - consumption is paced against the run: an item that is behind the others is picked more
+     often, so the stock lasts to the last invoice instead of draining early
 */
 var ALLOC = (function () {
   'use strict';
@@ -37,6 +41,10 @@ var ALLOC = (function () {
     kgsFine: 0.001,       /* the adjusting step */
     roundOff: true,
     mixTaxFree: true,     /* a nil-rated line forces a taxable line onto the invoice */
+    minClosing: 10,       /* quantity every item must still have after the last invoice */
+    pace: true,           /* even out consumption across the whole run */
+    paceShare: 1,         /* set per invoice by run(): most of an item one invoice may take */
+    paceBoost: 6,        /* how hard an item that is behind the rest is favoured */
     reserveFrac: 0.03,    /* share of a decimal item's stock held back for adjusting */
     polish: true,         /* local search that closes the last rupee or two */
     seed: 20261210
@@ -57,10 +65,13 @@ var ALLOC = (function () {
   }
   function coarseStep(it, o) { return isDecimalUnit(it.uqc) ? o.kgsStep : 1; }
   function fineStep(it, o) { return isDecimalUnit(it.uqc) ? o.kgsFine : 1; }
+  /* stock an invoice may touch at all — the minimum closing quantity is untouchable */
+  function freeRoom(p) { return Math.max(0, round3(p.left - p.floor)); }
   /* stock a bulk line may touch — decimal items keep a slice back for adjusting */
   function bulkRoom(p, o) {
-    if (!isDecimalUnit(p.uqc)) return p.left;
-    return Math.max(0, p.left - Math.min(p.opening * o.reserveFrac, p.left * 0.5));
+    var f = freeRoom(p);
+    if (!isDecimalUnit(p.uqc)) return f;
+    return Math.max(0, f - Math.min(p.opening * o.reserveFrac, f * 0.5));
   }
 
   /* what the invoice really totals — mirrors INV.compute() */
@@ -83,7 +94,12 @@ var ALLOC = (function () {
     while (pool.length && out.length < count) {
       var w = [], tot = 0;
       for (var i = 0; i < pool.length; i++) {
-        var v = Math.max(pool[i].left, 0) * unitValue(pool[i], o.basisInclGst);
+        var v = freeRoom(pool[i]) * unitValue(pool[i], o.basisInclGst);
+        /* lag > 0 means this item has been used less than the run average so far */
+        if (o.pace && pool[i].lag != null) {
+          var k = 1 + (o.paceBoost || 0) * pool[i].lag;
+          v *= Math.max(0.05, Math.min(1 + (o.paceBoost || 0), k));
+        }
         w.push(v); tot += v;
       }
       if (tot <= 0) break;
@@ -97,7 +113,7 @@ var ALLOC = (function () {
   /* one invoice */
   function planInvoice(pool, target, opts, rng) {
     var o = opts;
-    var avail = pool.filter(function (p) { return p.left > 1e-9 && p.rate > 0; });
+    var avail = pool.filter(function (p) { return freeRoom(p) > 1e-9 && p.rate > 0; });
     if (!avail.length || !(target > 0)) {
       return {
         lines: [], target: round2(target), totals: evaluate([], o), diff: round2(target),
@@ -109,18 +125,40 @@ var ALLOC = (function () {
     var want = Math.min(avail.length, o.minLines + Math.floor(rng() * (o.maxLines - o.minLines + 1)));
     var chosen = pickWeighted(avail, want, o, rng);
 
+    /* one line of every invoice goes to the item furthest behind the pace, so small items
+       are cleared too instead of sitting untouched while the big ones carry the run */
+    if (o.pace && chosen.length) {
+      var laggard = null;
+      avail.forEach(function (p) {
+        if ((p.lag || 0) <= 0.02) return;
+        if (!laggard || p.lag > laggard.lag) laggard = p;
+      });
+      if (laggard && chosen.indexOf(laggard) === -1) chosen[chosen.length - 1] = laggard;
+    }
+
     /* a nil-rated line must travel with a taxable one */
     if (o.mixTaxFree && taxableItems.length && !chosen.some(function (p) { return (Number(p.gst) || 0) > 0; })) {
       var seed = pickWeighted(taxableItems, 1, o, rng)[0];
       if (seed) { chosen[chosen.length - 1] = seed; chosen.unshift(chosen.pop()); }
     }
-    /* the adjusting item: cheapest possible step, so the last rupee can be dialled in */
-    var fineBest = null, bestInc = Infinity;
-    avail.forEach(function (p) {
-      var inc = unitValue(p, o.basisInclGst) * fineStep(p, o);
-      if (isDecimalUnit(p.uqc) && inc < bestInc - 1e-12) { bestInc = inc; fineBest = p; }
-    });
-    if (fineBest && chosen.indexOf(fineBest) === -1) chosen[chosen.length - 1] = fineBest;
+    /* the adjusting item: a decimal item whose step is fine enough to land the last rupee.
+       Among those, take the one used least so far, so one item is not drained by the job. */
+    function adjuster(exclude) {
+      var cands = avail.filter(function (p) {
+        return isDecimalUnit(p.uqc) && p !== exclude && freeRoom(p) >= fineStep(p, o) - 1e-9;
+      });
+      if (!cands.length) return null;
+      function inc(p) { return unitValue(p, o.basisInclGst) * fineStep(p, o); }
+      var fine = cands.filter(function (p) { return inc(p) <= 1; });
+      var list = fine.length ? fine : cands;
+      list.sort(function (a, b) { return (b.lag || 0) - (a.lag || 0) || inc(a) - inc(b); });
+      return list[0];
+    }
+    var fineBest = adjuster(null);
+    var hasFine = chosen.some(function (p) { return isDecimalUnit(p.uqc); });
+    /* only when nothing decimal came up on its own, and then as the last line, so it gets
+       the smallest share of the target */
+    if (!hasFine && fineBest && chosen.indexOf(fineBest) === -1) chosen.push(fineBest);
 
     var lines = [], byKey = {};
     function qtyOf(p) { return byKey[p.key] ? byKey[p.key].qty : 0; }
@@ -128,9 +166,23 @@ var ALLOC = (function () {
       if (byKey[p.key]) byKey[p.key].qty = round3(byKey[p.key].qty + q);
       else { byKey[p.key] = { item: p, qty: round3(q) }; lines.push(byKey[p.key]); }
     }
-    function room(p, bulk) { return (bulk ? bulkRoom(p, o) : p.left) - qtyOf(p); }
+    /* while `soft` holds, one invoice may only take a slice of any item, so the stock
+       lasts to the last invoice; the slice is dropped if the target cannot be met without it */
+    var share = (o.pace && o.paceShare > 0) ? Math.min(1, o.paceShare) : 1;
+    function room(p, bulk) {
+      var cap = bulk ? bulkRoom(p, o) : freeRoom(p);
+      if (share < 1) cap = Math.min(cap, freeRoom(p) * share);
+      return cap - qtyOf(p);
+    }
 
     var remaining = target;
+    /* widen the slice step by step until the chosen lines can actually carry this target */
+    for (var grow = 0; grow < 10 && share < 1; grow++) {
+      var reach = 0;
+      chosen.forEach(function (p) { reach += Math.max(0, room(p, true)) * unitValue(p, o.basisInclGst); });
+      if (reach >= target * 1.1) break;
+      share = Math.min(1, share * 2.5);
+    }
 
     /* 1. spread the target over the chosen lines */
     chosen.forEach(function (p, idx) {
@@ -181,8 +233,9 @@ var ALLOC = (function () {
       if (remaining <= 1e-9) break;
       var moved = close(onInvoice, coarse, true, 60) + close(onInvoice, fine, true, 60);
       if (!moved) moved += close(anyItem, coarse, true, 40) + close(anyItem, fine, true, 40);
-      /* last resort: dip into the slice held back on decimal items */
-      if (!moved) moved += close(anyItem, fine, false, 40);
+      /* last resort: drop the per-invoice slice, then dip into the decimal reserve */
+      if (!moved && share < 1) { share = 1; moved = 1; }
+      else if (!moved) moved += close(anyItem, fine, false, 40);
       if (!moved) break;
     }
 
@@ -216,13 +269,16 @@ var ALLOC = (function () {
       totals = evaluate(lines, o);
       var gap = round2(target - totals.grand);
       if (gap > 0) {
-        var adj = null, adjInc = Infinity;
-        avail.forEach(function (p) {
-          if (!isDecimalUnit(p.uqc)) return;
-          if (p.left - qtyOf(p) < fineStep(p, o)) return;
-          var inc = unitValue(p, o.basisInclGst) * fineStep(p, o);
-          if (inc < adjInc) { adjInc = inc; adj = p; }
+        var onLine = lines.filter(function (l) { return isDecimalUnit(l.item.uqc); })
+          .map(function (l) { return l.item; });
+        var adj = onLine.length ? onLine[0] : adjuster(null);
+        onLine.forEach(function (p) {
+          var i1 = unitValue(p, o.basisInclGst) * fineStep(p, o);
+          var i2 = unitValue(adj, o.basisInclGst) * fineStep(adj, o);
+          if (i1 < i2) adj = p;
         });
+        if (adj && freeRoom(adj) - qtyOf(adj) < fineStep(adj, o)) adj = adjuster(adj);
+        var adjInc = adj ? unitValue(adj, o.basisInclGst) * fineStep(adj, o) : 0;
         if (adj) {
           var bestPlan = null;
           var snapshot = lines.map(function (l) { return { item: l.item, qty: l.qty }; });
@@ -243,7 +299,7 @@ var ALLOC = (function () {
               var budget = round2(target + allowance - t0.gross);
               if (budget < -1e-9) continue;
               var addN = Math.floor(budget / adjInc + 1e-9);
-              var maxN = Math.floor((adj.left - baseQty) / fineStep(adj, o) + 1e-9);
+              var maxN = Math.floor((freeRoom(adj) - baseQty) / fineStep(adj, o) + 1e-9);
               addN = Math.min(addN, Math.max(0, maxN));
               adjLine.qty = round3(baseQty + addN * fineStep(adj, o));
               var kept = trial.filter(function (l) { return l.qty > 1e-9; });
@@ -299,7 +355,7 @@ var ALLOC = (function () {
 
     /* 6. take the stock, never below zero */
     lines.forEach(function (l) {
-      l.item.left = round3(Math.max(0, l.item.left - l.qty));
+      l.item.left = round3(Math.max(l.item.floor, l.item.left - l.qty));
     });
 
     var diff = round2(target - totals.grand);
@@ -307,8 +363,10 @@ var ALLOC = (function () {
       : (Math.abs(diff) < o.tolerance ? 'ok' : 'short');
     var reason = '';
     if (status !== 'ok') {
-      var fineLeft = pool.filter(function (p) { return isDecimalUnit(p.uqc) && p.left > p.rate && p.rate > 0; });
-      if (!avail.length) reason = 'no stock left';
+      var fineLeft = pool.filter(function (p) { return isDecimalUnit(p.uqc) && freeRoom(p) > 1e-9 && p.rate > 0; });
+      if (!avail.length) reason = o.minClosing > 0
+        ? 'every item is down to the ' + o.minClosing + ' units that must stay in stock'
+        : 'no stock left';
       else if (lines.length === 0) reason = 'the target is smaller than one unit of anything in stock';
       else if (!fineLeft.length) reason = 'no decimal-unit (KGS/LTR…) stock left to fine-tune with';
       else reason = 'the stock still on hand cannot add up to this target';
@@ -323,21 +381,37 @@ var ALLOC = (function () {
   function run(items, targets, options) {
     var o = Object.assign({}, DEFAULTS, options || {});
     var rng = rngFrom(o.seed);
+    var keep = Math.max(0, Number(o.minClosing) || 0);
     var pool = items.map(function (it, i) {
       var stock = Number(it.stock) || 0;
       return {
         key: 'i' + i, desc: it.desc, hsn: it.hsn, uqc: it.uqc,
         rate: Number(it.rate) || 0, gst: Number(it.gst) || 0,
-        opening: stock, left: stock
+        opening: stock, left: stock,
+        floor: stock >= 1e9 ? 0 : Math.min(keep, stock),   /* never more than the item has */
+        lag: 0
       };
     });
+    /* sellable value = what is above the minimum closing quantity */
     var stockValue = pool.reduce(function (a, p) {
-      return a + (p.opening >= 1e9 ? 0 : p.opening * unitValue(p, o.basisInclGst));
+      return a + (p.opening >= 1e9 ? 0 : Math.max(0, p.opening - p.floor) * unitValue(p, o.basisInclGst));
     }, 0);
     var targetTotal = targets.reduce(function (a, t) { return a + (Number(t.target) || 0); }, 0);
 
-    var matched = 0, short = 0, none = 0, invoiced = 0, negative = 0;
+    var matched = 0, short = 0, none = 0, invoiced = 0, negative = 0, done = 0;
     var out = targets.map(function (t) {
+      /* pace: how much of the run is behind us vs how much of each item is gone */
+      if (o.pace) {
+        var left = Math.max(1, targetTotal - done);
+        o.paceShare = Math.max(0.004, Math.min(1, 2.5 * (Number(t.target) || 0) / left));
+        var expected = targetTotal > 0 ? Math.min(1, done / targetTotal) : 0;
+        pool.forEach(function (p) {
+          var cap = Math.max(0, p.opening - p.floor);
+          var usedFrac = cap > 0 ? Math.min(1, (p.opening - p.left) / cap) : 1;
+          p.lag = expected - usedFrac;
+        });
+      }
+      done += Number(t.target) || 0;
       var plan = planInvoice(pool, Number(t.target) || 0, o, rng);
       plan.meta = t;
       invoiced += plan.totals.grand;
@@ -346,17 +420,27 @@ var ALLOC = (function () {
       else none++;
       return plan;
     });
-    pool.forEach(function (p) { if (p.left < -1e-9) negative++; p.left = Math.max(0, round3(p.left)); });
+    pool.forEach(function (p) {
+      if (p.left < p.floor - 1e-9) negative++;
+      p.left = Math.max(p.floor, round3(p.left));
+    });
 
-    var decimalLeft = pool.filter(function (p) { return isDecimalUnit(p.uqc) && p.left > 1e-6; });
+    var decimalLeft = pool.filter(function (p) { return isDecimalUnit(p.uqc) && freeRoom(p) > 1e-6; });
     return {
       plans: out,
       stock: pool.map(function (p) {
-        return { desc: p.desc, uqc: p.uqc, opening: p.opening, used: round3(p.opening - p.left), left: round3(p.left) };
+        return {
+          desc: p.desc, uqc: p.uqc, opening: p.opening,
+          used: round3(p.opening - p.left), left: round3(p.left),
+          minKeep: p.floor, sellable: round3(Math.max(0, p.left - p.floor))
+        };
       }),
       summary: {
         stockValue: round2(stockValue), targetTotal: round2(targetTotal), invoiced: round2(invoiced),
         matched: matched, short: short, none: none, negativeStock: negative,
+        minClosing: keep,
+        itemsAtFloor: pool.filter(function (p) { return freeRoom(p) <= 1e-9 && p.opening < 1e9; }).length,
+        itemsTotal: pool.length,
         decimalItemsLeft: decimalLeft.length,
         decimalItemsTotal: pool.filter(function (p) { return isDecimalUnit(p.uqc); }).length
       },

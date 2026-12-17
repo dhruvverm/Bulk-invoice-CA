@@ -212,6 +212,8 @@
       kgsStep: Number($('oKgs').value) || 0.1,
       kgsFine: Number($('oFine').value) || 0.001,
       reserveFrac: Number($('oReserve').value) || 0,
+      minClosing: Math.max(0, Number($('oKeep').value) || 0),
+      pace: $('oPace').checked,
       mixTaxFree: $('oMixFree').checked,
       polish: $('oPolish').checked,
       roundOff: !!S.defaults.roundOff,
@@ -318,7 +320,8 @@
       tr.innerHTML = '<td>' + esc(s.desc) + '</td><td>' + esc(INV.unitCode(s.uqc)) + '</td>' +
         '<td class="num">' + (s.opening >= BIG ? '—' : s.opening) + '</td>' +
         '<td class="num">' + s.used + '</td>' +
-        '<td class="num"><b>' + (s.left >= BIG ? '—' : s.left) + '</b></td>';
+        '<td class="num"><b>' + (s.left >= BIG ? '—' : s.left) + '</b></td>' +
+        '<td class="num">' + (s.opening >= BIG ? '—' : (s.minKeep || 0)) + '</td>';
       sb.appendChild(tr);
     });
   }
@@ -334,10 +337,11 @@
     if (!sum) { box.className = 'capacity'; box.textContent = ''; return; }
     var reasons = {};
     INVOICES.forEach(function (inv) { if (inv.plan.reason) reasons[inv.plan.reason] = (reasons[inv.plan.reason] || 0) + 1; });
-    var msg = 'Stock on hand is worth <b>₹ ' + INV.money(sum.stockValue) + '</b>' +
+    var msg = 'Sellable stock (above the ' + sum.minClosing + ' kept on every item) is worth <b>₹ ' + INV.money(sum.stockValue) + '</b>' +
       (sum.stockValue ? ' against targets of <b>₹ ' + INV.money(sum.targetTotal) + '</b>' : '') + '. ' +
       'Decimal-unit items left: <b>' + sum.decimalItemsLeft + ' of ' + sum.decimalItemsTotal + '</b>' +
-      ' — those are what let an invoice land exactly.';
+      ' — those are what let an invoice land exactly. Items already down to the minimum: <b>' +
+      sum.itemsAtFloor + ' of ' + sum.itemsTotal + '</b>.';
     if (!short && !none) {
       box.className = 'capacity';
       box.innerHTML = '✔ Every invoice hit its target. ' + msg;

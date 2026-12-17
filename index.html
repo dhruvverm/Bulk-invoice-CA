@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Invoice Generator — Excel to Tally-style PDF</title>
-<link rel="stylesheet" href="app.css?v=3">
+<link rel="stylesheet" href="app.css?v=4">
 </head>
 <body>
 
@@ -169,6 +169,8 @@
         <label>Adjusting step (decimal units)
           <select id="oFine"><option value="0.001">0.001 — exact match</option><option value="0.01">0.01</option><option value="0.1">0.1</option></select></label>
         <label>Shuffle seed<input type="number" id="oSeed" value="20261210"></label>
+        <label>Minimum stock to leave on every item
+          <input type="number" id="oKeep" value="10" min="0" step="1"></label>
         <label>Stock held back for adjusting
           <select id="oReserve">
             <option value="0.03">3 % of each decimal item</option>
@@ -181,6 +183,8 @@
           A nil-rated (0 % GST) item never goes alone — the invoice also carries a taxable item</label>
         <label class="chk"><input type="checkbox" id="oPolish" checked>
           Fine-tune the last rupee by swapping whole units for a decimal quantity</label>
+        <label class="chk"><input type="checkbox" id="oPace" checked>
+          Draw from every item evenly, so the stock lasts to the last invoice</label>
       </div>
       <details class="notes">
         <summary>How the allocation works</summary>
@@ -191,6 +195,8 @@
           <tr><th>KGS</th><td>KGS quantities may be decimal (up to 3 places); every other UQC is whole numbers.</td></tr>
           <tr><th>Match</th><td>Invoice totals are kept at or below the target; the shortfall stays under the tolerance (&#8377;1 by default).</td></tr>
           <tr><th>Edit a target</th><td>Change the Target in the list and press Generate again — the invoices are rebuilt from the same seed, so untouched ones stay as they were.</td></tr>
+          <tr><th>Minimum stock</th><td>Every item keeps a minimum closing quantity (10 by default). An item already down to it is not picked at all, so no item is ever emptied.</td></tr>
+          <tr><th>Even draw</th><td>Items that have been used less than the rest get picked more often, so the stock lasts right to the last invoice instead of a few items draining early.</td></tr>
           <tr><th>Tax-free items</th><td>When a nil-rated (0 % GST) item is picked, the invoice always carries at least one taxable item as well.</td></tr>
           <tr><th>Stock</th><td>Quantities are capped by the stock left after earlier invoices and can never go negative. Items are picked in proportion to the stock still on them, so nothing runs dry early. Check Match status / Remaining Qty when a target cannot be reached.</td></tr>
           <tr><th>Long runs</th><td>Decimal-unit stock (KGS, LTR&hellip;) is what lets an invoice land exactly, so a slice of it is held back for the final adjustment. Once it is gone, later invoices can only land a rupee or two short — the Match status says so.</td></tr>
@@ -221,7 +227,8 @@
         <summary>Stock after these invoices</summary>
         <div class="table-wrap short">
           <table class="rows" id="stockTable"><thead><tr>
-            <th>Item</th><th>UQC</th><th class="num">Opening</th><th class="num">Used</th><th class="num">Remaining Qty</th>
+            <th>Item</th><th>UQC</th><th class="num">Opening</th><th class="num">Used</th>
+            <th class="num">Remaining Qty</th><th class="num">Of which held</th>
           </tr></thead><tbody id="stockBody"></tbody></table>
         </div>
       </details>
@@ -324,9 +331,9 @@
 <script src="vendor/jspdf.umd.min.js"></script>
 <script src="vendor/jszip.min.js"></script>
 <script src="vendor/qrcode.min.js"></script>
-<script src="invoice.js?v=3"></script>
-<script src="allocate.js?v=3"></script>
-<script src="app.js?v=3"></script>
-<script src="target.js?v=3"></script>
+<script src="invoice.js?v=4"></script>
+<script src="allocate.js?v=4"></script>
+<script src="app.js?v=4"></script>
+<script src="target.js?v=4"></script>
 </body>
 </html>
